@@ -108,13 +108,17 @@ impl RotaryEmbedding {
             .map(|i| 1f32 / rope_theta.powf(i as f64 / dim as f64) as f32)
             .collect();
         let inv_freq_len = inv_freq.len();
-        let inv_freq = Tensor::from_vec(inv_freq, (1, inv_freq_len), dev)?.to_dtype(dtype)?;
+        // Positions and angles are computed in f32 whatever `dtype` is: f16 holds
+        // integers exactly only up to 2048, so past that neighbouring positions
+        // would round to the same value (and the angles drift by whole radians),
+        // leaving the model unable to tell recent tokens apart on long prompts.
+        let inv_freq = Tensor::from_vec(inv_freq, (1, inv_freq_len), dev)?;
         let t = Tensor::arange(0u32, max_seq_len as u32, dev)?
-            .to_dtype(dtype)?
+            .to_dtype(DType::F32)?
             .reshape((max_seq_len, 1))?;
         let freqs = t.matmul(&inv_freq)?;
-        let sin_t = freqs.sin()?;
-        let cos_t = freqs.cos()?;
+        let sin_t = freqs.sin()?.to_dtype(dtype)?;
+        let cos_t = freqs.cos()?.to_dtype(dtype)?;
         let cos_f32 = cos_t
             .to_dtype(DType::F32)?
             .flatten_all()?
@@ -377,10 +381,12 @@ impl AttentionWeights {
             let mask = match attn_mask {
                 Some(m) if l > 1 => {
                     let kv_len = k.dim(2)?;
-                    Some(
-                        m.to_dtype(METAL_KV_DTYPE)?
-                            .broadcast_as((b, self.num_heads, l, kv_len))?,
-                    )
+                    Some(m.to_dtype(METAL_KV_DTYPE)?.broadcast_as((
+                        b,
+                        self.num_heads,
+                        l,
+                        kv_len,
+                    ))?)
                 }
                 _ => None,
             };
